@@ -72,6 +72,19 @@ export async function closestVariantWithHistory(
   return best ? { variant: best.variant, lastSessionId: best.lastSessionId, lastDate: best.lastDate } : null;
 }
 
+/** Another variant of this exercise with history at the same gym: most similar first, then most trained. */
+export async function siblingWithHistory(variant: Variant, d: WeakDB = db): Promise<{ variant: Variant; workouts: number } | null> {
+  const others = (await d.variants.where('exerciseId').equals(variant.exerciseId).toArray()).filter((v) => v.id !== variant.id && v.gymId === variant.gymId);
+  let best: { variant: Variant; workouts: number; diff: number } | null = null;
+  for (const v of others) {
+    const ids = [...new Set((await d.sets.where('variantId').equals(v.id).toArray()).filter((s) => s.done).map((s) => s.sessionId))];
+    const workouts = (await d.sessions.bulkGet(ids)).filter((s) => s?.endedAt && !s.deletedAt).length;
+    const diff = dimsDiffCount(v.dims, variant.dims);
+    if (workouts && (!best || diff < best.diff || (diff === best.diff && workouts > best.workouts))) best = { variant: v, workouts, diff };
+  }
+  return best && { variant: best.variant, workouts: best.workouts };
+}
+
 /** Most recent finished session (excluding one) where this variant has at least one done set. */
 export async function lastCompletedForVariant(
   variantId: string,

@@ -1,11 +1,14 @@
-import { db, TABLE_NAMES, type TableName, type WeakDB } from '../db/db';
+import { db, getSettings, TABLE_NAMES, type TableName, type WeakDB } from '../db/db';
 import { isoLocal } from '../db/ids';
-import { DIMENSIONS, type Exercise, type GymProfile, type Session, type SessionExercise, type Template, type Variant } from '../db/types';
+import { migrateSettingsV2, migrateTemplateItemV2 } from '../db/migrate';
+import { DIMENSIONS, type Exercise, type GymProfile, type Session, type SessionExercise, type Settings, type Template, type TemplateItem, type Variant } from '../db/types';
 import { toCsv } from './csv';
+import { variantKey } from '../db/variants';
+import { mergedDims } from './mergeVariants';
 import { e1rm, effectiveLoad, setReps } from './metrics';
 
-export const SCHEMA_VERSION = 1;
-export const APP_VERSION = '0.1.0';
+export const SCHEMA_VERSION = 2;
+export const APP_VERSION = '0.2.0';
 
 export const CSV_COLUMNS = [
   'session_id',
@@ -161,15 +164,58 @@ export function exportCounts(x: FullExport): Record<string, number> {
   return out;
 }
 
-/** Replace wipes every table first; merge upserts by id. */
+/**
+ * Replace wipes every table first. Merge adds and updates workouts by id, but keeps this phone's settings,
+ * variant merges, and any template that hasn't been updated since on the backup's side.
+ */
 export async function restoreExport(x: FullExport, mode: 'replace' | 'merge', d: WeakDB = db): Promise<void> {
+  const tables = structuredClone(x.tables);
+  if (x.schema_version < 2) {
+    ((tables.settings ?? []) as Settings[]).forEach(migrateSettingsV2);
+    ((tables.templateItems ?? []) as TemplateItem[]).forEach(migrateTemplateItemV2);
+  }
   await d.transaction('rw', TABLE_NAMES.map((t) => d.table(t)), async () => {
+    if (mode === 'merge') await fitToPhone(tables, d);
     for (const t of TABLE_NAMES) {
-      const rows = (x.tables[t] ?? []) as object[];
+      const rows = (tables[t] ?? []) as object[];
       if (mode === 'replace') await d.table(t).clear();
       if (rows.length) await d.table(t).bulkPut(rows);
     }
   });
+}
+
+/** Adjusts a backup's rows, in place, to what is already on the phone. */
+async function fitToPhone(tables: FullExport['tables'], d: WeakDB): Promise<void> {
+  const merges = (await getSettings(d)).merges ?? [];
+  if (await d.settings.get('settings')) tables.settings = [];
+
+  const newer = new Set<string>();
+  for (const t of (tables.templates ?? []) as Template[]) {
+    const mine = await d.templates.get(t.id);
+    if (mine && new Date(mine.updatedAt) >= new Date(t.updatedAt)) newer.add(t.id);
+  }
+  tables.templates = ((tables.templates ?? []) as Template[]).filter((t) => !newer.has(t.id));
+  const items = ((tables.templateItems ?? []) as TemplateItem[]).filter((i) => !newer.has(i.templateId));
+  for (const i of items) i.dims = mergedDims(i.exerciseId, i.dims, merges);
+  tables.templateItems = items;
+
+  // The same variant can have a different id on the phone; its key is what must stay unique.
+  const idByKey = new Map((await d.variants.toArray()).map((v) => [v.key, v.id]));
+  const newId = new Map<string, string>();
+  const add: Variant[] = [];
+  for (const v of (tables.variants ?? []) as Variant[]) {
+    const dims = mergedDims(v.exerciseId, v.dims, merges);
+    const key = dims === v.dims ? v.key : variantKey(v.exerciseId, v.gymId, dims);
+    let id = idByKey.get(key);
+    if (!id) {
+      id = v.id;
+      idByKey.set(key, id);
+      add.push({ ...v, dims, key });
+    }
+    newId.set(v.id, id);
+  }
+  tables.variants = add;
+  for (const row of [...(tables.sessionExercises ?? []), ...(tables.sets ?? [])] as { variantId: string }[]) row.variantId = newId.get(row.variantId) ?? row.variantId;
 }
 
 /** Opens the Android share sheet when possible, otherwise downloads the file. */

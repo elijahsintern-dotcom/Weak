@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { isoLocal, uuidv7 } from '../db/ids';
-import { MUSCLES, SET_TYPE_SHORT, type Exercise, type Muscle, type Session, type SetRow, type Variant } from '../db/types';
+import { MUSCLES, SET_TYPE_SHORT, type Exercise, type Dims, type Muscle, type Session, type SetRow, type Variant } from '../db/types';
 import { dimsLabel } from '../db/variants';
 import { ExerciseForm } from '../components/ExercisePicker';
 import { LineChart, SERIES_COLORS, type Series } from '../components/LineChart';
 import { GymBadge, PageHead, Seg, Sheet, toast, useGyms } from '../components/ui';
-import { computePRs, e1rm, effectiveLoad, fmtKg, fmtLoad, setReps, volumeLoad } from '../lib/metrics';
+import { computePRs, e1rm, effectiveLoad, fmtKg, fmtLoad, loggedLoad, setReps, volumeLoad } from '../lib/metrics';
+import { mergeVariants, sameDims } from '../lib/mergeVariants';
 import { fmtDate } from '../lib/format';
 import { navigate } from '../router';
 
@@ -120,6 +121,7 @@ export function ExerciseDetail({ id, variantParam }: { id: string; variantParam?
   const [selected, setSelected] = useState<string | 'all' | null>(variantParam ?? null);
   const [metric, setMetric] = useState<Metric | null>(null);
   const [editing, setEditing] = useState(false);
+  const [merging, setMerging] = useState(false);
 
   if (data === undefined) return null;
   if (data === null)
@@ -131,7 +133,9 @@ export function ExerciseDetail({ id, variantParam }: { id: string; variantParam?
     );
   const { ex, stats, notes } = data;
   const sel = selected && (selected === 'all' || stats.some((s) => s.variant.id === selected)) ? selected : stats[0]?.variant.id ?? null;
-  const m: Metric = metric ?? (ex.category === 'compound' ? 'e1rm' : 'best');
+  // Without a bodyweight there is no e1RM for pull-ups and dips, so start on reps.
+  const noE1rm = ex.loadType !== 'external' && !stats.some((s) => s.sessions.some((x) => x.session.bodyweightKg != null));
+  const m: Metric = metric ?? (noE1rm ? 'reps' : ex.category === 'compound' ? 'e1rm' : 'best');
   const shown = sel === 'all' ? stats : stats.filter((s) => s.variant.id === sel);
 
   const variantName = (v: Variant) => `${dimsLabel(v.dims)} · ${byId.get(v.gymId)?.name ?? '?'}`;
@@ -180,6 +184,11 @@ export function ExerciseDetail({ id, variantParam }: { id: string; variantParam?
                   </button>
                 ))}
               </div>
+              {dimGroups(stats).length > 1 ? (
+                <button className="btn small" style={{ marginTop: 8 }} onClick={() => setMerging(true)}>
+                  Merge variants
+                </button>
+              ) : null}
             </>
           ) : (
             <div className="empty" style={{ marginTop: 12 }}>
@@ -239,6 +248,9 @@ export function ExerciseDetail({ id, variantParam }: { id: string; variantParam?
 
         {tab === 'notes' ? <NotesTab ex={ex} notes={notes} /> : null}
       </div>
+      <Sheet open={merging} onClose={() => setMerging(false)} title="Merge variants">
+        <MergeForm ex={ex} groups={dimGroups(stats)} onDone={() => setMerging(false)} />
+      </Sheet>
       <Sheet open={editing} onClose={() => setEditing(false)} title="Edit exercise">
         <ExerciseForm initial={ex} onCancel={() => setEditing(false)} onSaved={() => setEditing(false)} />
         {ex.isCustom ? (
@@ -259,6 +271,62 @@ export function ExerciseDetail({ id, variantParam }: { id: string; variantParam?
   );
 }
 
+interface DimGroup {
+  dims: Dims;
+  workouts: number;
+}
+
+/** Logged variations of an exercise across all gyms, most trained first. */
+function dimGroups(stats: VariantStats[]): DimGroup[] {
+  const out: DimGroup[] = [];
+  for (const s of stats) {
+    const g = out.find((x) => sameDims(x.dims, s.variant.dims));
+    if (g) g.workouts += s.sessions.length;
+    else out.push({ dims: s.variant.dims, workouts: s.sessions.length });
+  }
+  return out.sort((a, b) => b.workouts - a.workouts);
+}
+
+function MergeForm({ ex, groups, onDone }: { ex: Exercise; groups: DimGroup[]; onDone: () => void }) {
+  const [from, setFrom] = useState(groups.length - 1);
+  const [to, setTo] = useState(0);
+  const label = (g: DimGroup) => `${dimsLabel(g.dims)} (${g.workouts} ${g.workouts === 1 ? 'workout' : 'workouts'})`;
+  const select = (value: number, set: (n: number) => void) => (
+    <select value={value} onChange={(e) => set(Number(e.target.value))}>
+      {groups.map((g, i) => (
+        <option key={i} value={i}>
+          {label(g)}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <>
+      <p className="small muted">For when the same lift was logged under two names. Each workout keeps its gym, and templates are updated to match.</p>
+      <label className="field">
+        <span>Move everything from</span>
+        {select(from, setFrom)}
+      </label>
+      <label className="field">
+        <span>Into</span>
+        {select(to, setTo)}
+      </label>
+      <button
+        className="btn primary block"
+        disabled={from === to || !groups[from] || !groups[to]}
+        onClick={async () => {
+          if (!confirm(`Merge ${label(groups[from])} into ${dimsLabel(groups[to].dims)}? This can't be undone, so export a backup first.`)) return;
+          const n = await mergeVariants({ exerciseId: ex.id, from: groups[from].dims, to: groups[to].dims });
+          toast(`Merged ${n.workouts} ${n.workouts === 1 ? 'workout' : 'workouts'}`);
+          onDone();
+        }}
+      >
+        Merge
+      </button>
+    </>
+  );
+}
+
 function buildSeries(stats: VariantStats[], m: Metric, ex: Exercise, name: (v: Variant) => string): Series[] {
   if (m === 'reps') {
     // One line per load for the selected variant(s); top 5 most-used loads.
@@ -267,9 +335,10 @@ function buildSeries(stats: VariantStats[], m: Metric, ex: Exercise, name: (v: V
       for (const { session, sets } of st.sessions) {
         const best = new Map<number, number>();
         for (const s of sets) {
-          if (s.setType === 'warmup' || s.loadKg == null) continue;
+          const kg = loggedLoad(s, ex.loadType);
+          if (s.setType === 'warmup' || kg == null) continue;
           const r = setReps(s);
-          if (r != null) best.set(s.loadKg, Math.max(best.get(s.loadKg) ?? 0, r));
+          if (r != null) best.set(kg, Math.max(best.get(kg) ?? 0, r));
         }
         for (const [l, r] of best) {
           if (!byLoad.has(l)) byLoad.set(l, []);
@@ -280,7 +349,7 @@ function buildSeries(stats: VariantStats[], m: Metric, ex: Exercise, name: (v: V
       .sort((a, b) => b[1].length - a[1].length)
       .slice(0, 5)
       .sort((a, b) => a[0] - b[0])
-      .map(([l, pts], i) => ({ name: `${fmtKg(l)} kg`, color: SERIES_COLORS[i % SERIES_COLORS.length], points: pts }));
+      .map(([l, pts], i) => ({ name: ex.loadType === 'external' ? `${fmtKg(l)} kg` : fmtLoad(l, ex.loadType), color: SERIES_COLORS[i % SERIES_COLORS.length], points: pts }));
   }
   return stats.map((st, i) => ({
     name: name(st.variant),
@@ -291,7 +360,7 @@ function buildSeries(stats: VariantStats[], m: Metric, ex: Exercise, name: (v: V
         let y: number | null = null;
         if (m === 'volume') y = Math.round(volumeLoad(work));
         else if (m === 'best') {
-          const loads = work.map((s) => s.loadKg).filter((x): x is number => x != null);
+          const loads = work.map((s) => loggedLoad(s, ex.loadType)).filter((x): x is number => x != null);
           y = loads.length ? Math.max(...loads) : null;
         } else {
           const vals = work.map((s) => e1rm(effectiveLoad(s.loadKg, ex.loadType, session.bodyweightKg), setReps(s), s.rir)).filter((x): x is number => x != null);
@@ -316,7 +385,9 @@ function PRList({ stat, ex }: { stat: VariantStats; ex: Exercise }) {
   for (const { s, bw } of work) {
     const v = e1rm(effectiveLoad(s.loadKg, ex.loadType, bw), setReps(s), s.rir);
     if (v != null && (!bestE1 || v > bestE1.v)) bestE1 = { v, s };
-    if (s.loadKg != null && (!heaviest || s.loadKg > (heaviest.loadKg ?? 0))) heaviest = s;
+    const kg = loggedLoad(s, ex.loadType);
+    const top = heaviest ? loggedLoad(heaviest, ex.loadType)! : -Infinity;
+    if (kg != null && (kg > top || (kg === top && (setReps(s) ?? 0) > (setReps(heaviest!) ?? 0)))) heaviest = s;
   }
   return (
     <>
@@ -326,7 +397,7 @@ function PRList({ stat, ex }: { stat: VariantStats; ex: Exercise }) {
           <div className="list-item">
             <div className="grow">Best e1RM</div>
             <div className="num">
-              {fmtKg(Math.round(bestE1.v * 10) / 10)} kg <span className="faint small">({fmtKg(bestE1.s.loadKg ?? 0)} × {setReps(bestE1.s)})</span>
+              {fmtKg(Math.round(bestE1.v * 10) / 10)} kg <span className="faint small">({fmtLoad(bestE1.s.loadKg, ex.loadType)} × {setReps(bestE1.s)})</span>
             </div>
           </div>
         ) : null}
@@ -334,7 +405,8 @@ function PRList({ stat, ex }: { stat: VariantStats; ex: Exercise }) {
           <div className="list-item">
             <div className="grow">Heaviest set</div>
             <div className="num">
-              {fmtKg(heaviest.loadKg ?? 0)} kg × {setReps(heaviest)}
+              {fmtLoad(heaviest.loadKg, ex.loadType)}
+              {ex.loadType === 'external' ? ' kg' : ''} × {setReps(heaviest)}
             </div>
           </div>
         ) : null}

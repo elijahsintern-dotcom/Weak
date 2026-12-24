@@ -17,6 +17,7 @@ import type {
 import { DEFAULT_SETTINGS, DIMENSIONS } from './types';
 import { SEED_DIMENSION_VALUES, seedExercises } from './seed';
 import { isoLocal, uuidv7 } from './ids';
+import { migrateSettingsV2, migrateTemplateItemV2 } from './migrate';
 
 export class WeakDB extends Dexie {
   exercises!: EntityTable<Exercise, 'id'>;
@@ -49,6 +50,10 @@ export class WeakDB extends Dexie {
       bodyweight: 'id, date',
       notes: 'id, exerciseId',
       settings: 'id',
+    });
+    this.version(2).upgrade(async (tx) => {
+      await tx.table('settings').toCollection().modify(migrateSettingsV2);
+      await tx.table('templateItems').toCollection().modify(migrateTemplateItemV2);
     });
   }
 }

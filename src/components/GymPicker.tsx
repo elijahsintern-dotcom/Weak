@@ -5,7 +5,7 @@ import { useGyms } from './ui';
 
 export async function createGym(name: string): Promise<string> {
   const id = uuidv7();
-  await db.gyms.add({ id, name: name.trim(), createdAt: isoLocal(), platesKg: [], cableStacks: [] });
+  await db.gyms.add({ id, name: name.trim(), createdAt: isoLocal() });
   return id;
 }
 

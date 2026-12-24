@@ -53,6 +53,8 @@ export function DataScreen() {
       await initDb();
       toast(mode === 'replace' ? 'Backup restored' : 'Backup merged');
       setPending(null);
+    } catch (e) {
+      alert(`Nothing was restored: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
