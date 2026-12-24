@@ -1,21 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getSettings } from '../db/db';
-import { GymPicker } from '../components/GymPicker';
+import { StartSheet } from '../components/StartSheet';
 import { GymBadge, PageHead, useGyms } from '../components/ui';
-import { startSession } from '../lib/sessionOps';
-import { navigate } from '../router';
-import { daysAgo, fmtDateTime, fmtDuration } from '../lib/format';
+import { daysAgo, fmtDateTime } from '../lib/format';
 
 export function Home() {
   const settings = useLiveQuery(() => getSettings(), []);
   const { byId, color } = useGyms(true);
-  const [gymId, setGymId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!gymId && settings?.lastGymId) setGymId(settings.lastGymId);
-  }, [settings, gymId]);
+  const [starting, setStarting] = useState<{ templateId: string | null; name: string } | null>(null);
 
   const active = useLiveQuery(async () => (await db.sessions.toArray()).find((s) => !s.endedAt && !s.deletedAt), []);
+  const lastSetAt = useLiveQuery(async () => (active ? (await db.sets.where('sessionId').equals(active.id).toArray()).reduce((m, s) => (s.completedAt && s.completedAt > m ? s.completedAt : m), active.startedAt) : null), [active?.id]);
   const templates = useLiveQuery(async () => {
     const [t, f, items] = await Promise.all([db.templates.toArray(), db.folders.toArray(), db.templateItems.toArray()]);
     const count = new Map<string, number>();
@@ -30,12 +26,6 @@ export function Home() {
   }, []);
   const hasData = useLiveQuery(async () => (await db.sessions.count()) > 0, []);
 
-  const start = async (templateId: string | null) => {
-    if (!gymId) return;
-    const id = await startSession({ templateId, gymId });
-    navigate(`/session/${id}`);
-  };
-
   const exportDue =
     hasData && settings && (!settings.lastExportAt || daysAgo(settings.lastExportAt) >= settings.exportReminderDays);
 
@@ -48,7 +38,7 @@ export function Home() {
             <span className="grow">
               Continue {active.name}
               <div className="small" style={{ fontWeight: 400 }}>
-                Started {fmtDuration(Date.now() - new Date(active.startedAt).getTime())} ago
+                Last set {fmtDateTime(lastSetAt ?? active.startedAt)}
               </div>
             </span>
             <span aria-hidden="true">›</span>
@@ -64,8 +54,7 @@ export function Home() {
 
         {!active ? (
           <>
-            <GymPicker value={gymId} onChange={setGymId} />
-            <button className="btn block" disabled={!gymId} onClick={() => start(null)}>
+            <button className="btn block" onClick={() => setStarting({ templateId: null, name: 'empty workout' })}>
               Start empty workout
             </button>
 
@@ -84,7 +73,7 @@ export function Home() {
                             <div className="title">{t.name}</div>
                             <div className="sub">{templates.count.get(t.id) ?? 0} exercises</div>
                           </a>
-                          <button className="btn primary small" disabled={!gymId} onClick={() => start(t.id)}>
+                          <button className="btn primary small" onClick={() => setStarting({ templateId: t.id, name: t.name })}>
                             Start
                           </button>
                         </div>
@@ -120,6 +109,7 @@ export function Home() {
           <div className="empty">Finished workouts will show here.</div>
         )}
       </div>
+      <StartSheet target={starting} onClose={() => setStarting(null)} />
     </div>
   );
 }

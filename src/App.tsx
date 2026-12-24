@@ -76,8 +76,8 @@ function RestTimerBar() {
     <div className={`timer-bar ${done ? 'done' : ''}`} role="timer" aria-live="off">
       {!done ? <div className="fill" style={{ width: `${pct}%` }} /> : null}
       <div className="inner">
-        <span className="time">{done ? 'Go' : fmtDuration(remainingMs + 999)}</span>
-        <span className="grow small ellipsis">{done ? `Rest over — ${state.label}` : `Rest · next: ${state.label}`}</span>
+        <span className="time">{done ? `+${fmtDuration(-remainingMs)}` : fmtDuration(remainingMs + 999)}</span>
+        <span className="grow small ellipsis">{done ? `Rest over — ${state.label}` : `Rest · ${state.label}`}</span>
         {!done ? (
           <>
             <button className="icon-btn" onClick={() => adjustTimer(-15)} aria-label="Subtract 15 seconds">

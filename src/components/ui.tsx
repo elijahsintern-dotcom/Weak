@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import type { GymProfile } from '../db/types';
-import { back } from '../router';
+import { back, openSheet } from '../router';
 
 export function PageHead({ title, onBack, right }: { title: string; onBack?: boolean | (() => void); right?: ReactNode }) {
   return (
@@ -19,6 +19,9 @@ export function PageHead({ title, onBack, right }: { title: string; onBack?: boo
 }
 
 export function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title?: string; children: ReactNode }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => (open ? openSheet(() => close.current()) : undefined), [open]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();

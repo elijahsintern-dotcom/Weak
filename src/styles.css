@@ -70,7 +70,7 @@ p { margin: 6px 0; }
 /* Inputs */
 .field { display: block; margin: 10px 0; }
 .field > span { display: block; font-size: 13px; color: var(--chalk-dim); margin-bottom: 4px; }
-input[type='text'], input[type='number'], input[type='date'], input[type='search'], input:not([type]), select, textarea {
+input[type='text'], input[type='number'], input[type='date'], input[type='datetime-local'], input[type='search'], input:not([type]), select, textarea {
   width: 100%; background: var(--iron-1); border: 1px solid var(--iron-3); border-radius: var(--r-s); padding: 9px 10px; min-height: 42px;
 }
 textarea { min-height: 90px; resize: vertical; }
@@ -118,8 +118,8 @@ input::placeholder, textarea::placeholder { color: var(--chalk-faint); }
 .ex-card.ss.mid { margin-top: -6px; border-top-left-radius: 0; }
 .ex-card .ex-name { font-family: var(--display); font-weight: 600; font-size: 19px; line-height: 1.15; }
 .ex-card .ex-name button { all: unset; cursor: pointer; }
-.ex-card .variant-btn { all: unset; cursor: pointer; display: block; font-size: 13px; color: var(--chalk-dim); padding: 2px 0; }
-.ex-card .variant-btn:focus-visible { outline: 2px solid var(--plate-yellow); }
+.variant-btn { all: unset; cursor: pointer; display: block; font-size: 13px; color: var(--chalk-dim); padding: 2px 0; }
+.variant-btn:focus-visible { outline: 2px solid var(--plate-yellow); }
 .ref-box { font-size: 13px; color: #9cc4ef; background: color-mix(in srgb, var(--plate-blue) 12%, transparent); border-radius: var(--r-s); padding: 6px 8px; margin: 6px 0; }
 
 .sets { width: 100%; border-collapse: separate; border-spacing: 0 4px; margin-top: 4px; }

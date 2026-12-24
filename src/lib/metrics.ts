@@ -10,6 +10,11 @@ export function setReps(s: Pick<SetRow, 'reps' | 'repsLeft' | 'repsRight'>): num
   return null;
 }
 
+/** Load as logged. A blank weight on a bodyweight movement means no added weight. */
+export function loggedLoad(s: Pick<SetRow, 'loadKg'>, loadType: Exercise['loadType']): number | null {
+  return s.loadKg ?? (loadType === 'bodyweight' ? 0 : null);
+}
+
 /** Load that actually moved, accounting for bodyweight and assistance. Null when unknown. */
 export function effectiveLoad(
   loadKg: number | null,
@@ -68,6 +73,12 @@ export function weekStart(iso: string): string {
   d.setDate(d.getDate() - day);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** The calendar weeks before the given one, newest first, trained or not, back to the first week of training. */
+export function weeksBefore(week: string, firstWeek: string, n = 4): string[] {
+  const [y, m, d] = week.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => weekStart(new Date(y, m - 1, d - 7 * (i + 1)).toISOString())).filter((w) => w >= firstWeek);
 }
 
 /** Weekly hard sets per muscle: 1.0 to each primary muscle, 0.5 to each secondary. */
@@ -130,7 +141,8 @@ export function computePRs(
         sE1 = e;
         sE1Set = s;
       }
-      if (s.loadKg != null && reps && s.loadKg > sLoad) sLoad = s.loadKg;
+      const kg = loggedLoad(s, loadType);
+      if (kg != null && reps && kg > sLoad) sLoad = kg;
     }
     if (!first && sE1 > bestE1 && sE1Set) {
       prs.push({ sessionId: sess.sessionId, variantId, date: sess.date, kind: 'e1rm', value: sE1, detail: `${fmtKg(Math.round(sE1 * 10) / 10)} kg e1RM (${fmtLoad(sE1Set.loadKg, loadType)} × ${setReps(sE1Set)})` });
@@ -142,10 +154,11 @@ export function computePRs(
     const repPRs: string[] = [];
     for (const s of work) {
       const reps = setReps(s);
-      if (s.loadKg == null || !reps) continue;
+      const kg = loggedLoad(s, loadType);
+      if (kg == null || !reps) continue;
       let prevBest = 0;
-      for (const [l, r] of repsAtLoad) if (l >= s.loadKg && r > prevBest) prevBest = r;
-      if (!first && prevBest > 0 && reps > prevBest) repPRs.push(`${fmtLoad(s.loadKg, loadType)}${loadType === 'external' ? ' kg' : ''} × ${reps}`);
+      for (const [l, r] of repsAtLoad) if (l >= kg && r > prevBest) prevBest = r;
+      if (!first && prevBest > 0 && reps > prevBest) repPRs.push(`${fmtLoad(kg, loadType)}${loadType === 'external' ? ' kg' : ''} × ${reps}`);
     }
     if (repPRs.length) {
       prs.push({ sessionId: sess.sessionId, variantId, date: sess.date, kind: 'reps', value: 0, detail: `Rep PR: ${[...new Set(repPRs)].join(', ')}` });
@@ -154,8 +167,9 @@ export function computePRs(
     bestLoad = Math.max(bestLoad, sLoad);
     for (const s of work) {
       const reps = setReps(s);
-      if (s.loadKg == null || !reps) continue;
-      repsAtLoad.set(s.loadKg, Math.max(repsAtLoad.get(s.loadKg) ?? 0, reps));
+      const kg = loggedLoad(s, loadType);
+      if (kg == null || !reps) continue;
+      repsAtLoad.set(kg, Math.max(repsAtLoad.get(kg) ?? 0, reps));
     }
   });
   return prs;

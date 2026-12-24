@@ -9,7 +9,10 @@ export interface TimerState {
 
 const KEY = 'weak.restTimer';
 let state: TimerState | null = load();
-let notified = false;
+// Don't buzz on reopening the app long after the rest ended.
+let notified = !!state && state.endAt < Date.now() - 5000;
+/** After this long past zero, assume the workout moved on. */
+const MAX_OVER_MS = 30 * 60_000;
 const subs = new Set<() => void>();
 
 function load(): TimerState | null {
@@ -40,7 +43,6 @@ export function startTimer(durationS: number, label: string): void {
 export function adjustTimer(deltaS: number): void {
   if (!state) return;
   state = { ...state, endAt: state.endAt + deltaS * 1000, durationS: Math.max(1, state.durationS + deltaS) };
-  if (state.endAt <= Date.now()) state = null;
   save();
 }
 
@@ -66,8 +68,7 @@ export function useTimer(): { state: TimerState | null; remainingMs: number } {
       notified = true;
       void timerDone(state.label);
     }
-    // Keep showing "done" for 3 s, then clear.
-    if (remainingMs < -3000) {
+    if (remainingMs < -MAX_OVER_MS) {
       state = null;
       save();
     }

@@ -1,7 +1,8 @@
-import { db, getSettings, updateSettings } from '../db/db';
+import { applyTemplateChanges, diffTemplate, itemFromDone, type DoneExercise, type TemplateChange } from './templateDiff';
+import { db, updateSettings } from '../db/db';
 import { isoLocal, uuidv7 } from '../db/ids';
 import type { Dims, Exercise, Session, SessionExercise, SetRow, SetType, TemplateItem, Variant } from '../db/types';
-import { dimsLabel, lastCompletedForVariant, lastUsedDims, resolveVariant } from '../db/variants';
+import { lastCompletedForVariant, lastUsedDims, resolveVariant } from '../db/variants';
 
 export async function activeSession(): Promise<Session | undefined> {
   const all = await db.sessions.toArray();
@@ -128,7 +129,8 @@ export async function changeSessionGym(sessionId: string, gymId: string): Promis
     await db.sessionExercises.update(se.id, { variantId: nv.id });
     await db.sets.where('sessionExerciseId').equals(se.id).modify({ variantId: nv.id });
   }
-  await updateSettings({ lastGymId: gymId });
+  // Correcting an old workout says nothing about where you'll train next.
+  if (!(await db.sessions.get(sessionId))?.endedAt) await updateSettings({ lastGymId: gymId });
 }
 
 export async function addSet(seId: string, setType: SetType = 'working'): Promise<void> {
@@ -207,82 +209,66 @@ export async function discardSession(sessionId: string): Promise<void> {
   });
 }
 
-export interface TemplateDiff {
-  templateId: string;
-  lines: string[];
-  hasChanges: boolean;
-}
-
-/** Compares the finished session's exercises with its template. */
-export async function diffWithTemplate(sessionId: string): Promise<TemplateDiff | null> {
-  const session = await db.sessions.get(sessionId);
-  if (!session?.templateId) return null;
-  const tpl = await db.templates.get(session.templateId);
-  if (!tpl || tpl.deletedAt) return null;
-  const items = (await db.templateItems.where('templateId').equals(tpl.id).toArray()).sort((a, b) => a.order - b.order);
+async function doneExercises(sessionId: string): Promise<DoneExercise[]> {
   const ses = (await db.sessionExercises.where('sessionId').equals(sessionId).toArray()).sort((a, b) => a.order - b.order);
-  const lines: string[] = [];
-  const exName = async (id: string) => (await db.exercises.get(id))?.name ?? 'Exercise';
-  const usedItems = new Set<string>();
+  const out: DoneExercise[] = [];
   for (const se of ses) {
     const v = await db.variants.get(se.variantId);
     if (!v) continue;
-    const item = se.templateItemId ? items.find((i) => i.id === se.templateItemId) : undefined;
-    const name = await exName(v.exerciseId);
-    const sets = await db.sets.where('sessionExerciseId').equals(se.id).filter((s) => s.setType !== 'warmup' && !s.parentSetId).count();
-    if (!item) {
-      lines.push(`Added: ${name} (${dimsLabel(v.dims)})`);
-      continue;
-    }
-    usedItems.add(item.id);
-    if (dimsLabel(item.dims) !== dimsLabel(v.dims)) lines.push(`${name}: variant ${dimsLabel(item.dims)} → ${dimsLabel(v.dims)}`);
-    if (item.targetSets !== sets) lines.push(`${name}: sets ${item.targetSets} → ${sets}`);
-    if (item.order !== se.order) lines.push(`${name}: moved to position ${se.order + 1}`);
-    if ((item.supersetGroup ?? null) !== (se.supersetGroup ?? null) && (!!item.supersetGroup || !!se.supersetGroup)) lines.push(`${name}: superset changed`);
-  }
-  for (const it of items) if (!usedItems.has(it.id)) lines.push(`Removed: ${await exName(it.exerciseId)}`);
-  return { templateId: tpl.id, lines, hasChanges: lines.length > 0 };
-}
-
-/** Rewrites the template's items from the session's exercises, keeping targets of matched items. */
-export async function saveSessionToTemplate(sessionId: string): Promise<void> {
-  const session = await db.sessions.get(sessionId);
-  if (!session?.templateId) return;
-  const tplId = session.templateId;
-  const settings = await getSettings();
-  const old = await db.templateItems.where('templateId').equals(tplId).toArray();
-  const ses = (await db.sessionExercises.where('sessionId').equals(sessionId).toArray()).sort((a, b) => a.order - b.order);
-  const newItems: TemplateItem[] = [];
-  for (const se of ses) {
-    const v = await db.variants.get(se.variantId);
-    if (!v) continue;
-    const prev = old.find((o) => o.id === se.templateItemId);
-    const sets = await db.sets.where('sessionExerciseId').equals(se.id).filter((s) => s.setType !== 'warmup' && !s.parentSetId).count();
-    newItems.push({
-      id: prev?.id ?? uuidv7(),
-      templateId: tplId,
+    out.push({
+      id: se.id,
       exerciseId: v.exerciseId,
+      name: (await db.exercises.get(v.exerciseId))?.name ?? 'Exercise',
       dims: v.dims,
-      order: se.order,
+      sets: await db.sets.where('sessionExerciseId').equals(se.id).filter((s) => s.setType !== 'warmup' && !s.parentSetId).count(),
       supersetGroup: se.supersetGroup,
-      targetSets: sets || prev?.targetSets || 3,
-      repMin: prev?.repMin ?? null,
-      repMax: prev?.repMax ?? null,
-      targetRir: prev?.targetRir ?? null,
-      restS: se.restS ?? prev?.restS ?? settings.defaultRestS,
-      doubleProgression: prev?.doubleProgression ?? false,
+      restS: se.restS,
       logLR: se.logLR,
+      templateItemId: se.templateItemId,
     });
   }
+  return out;
+}
+
+/** What differs between a finished session and its template. Empty when nothing does, or there is no template. */
+export async function templateChanges(sessionId: string): Promise<TemplateChange[]> {
+  const session = await db.sessions.get(sessionId);
+  const tpl = session?.templateId ? await db.templates.get(session.templateId) : undefined;
+  if (!tpl || tpl.deletedAt) return [];
+  const items = await db.templateItems.where('templateId').equals(tpl.id).toArray();
+  const names = new Map((await db.exercises.toArray()).map((e) => [e.id, e.name]));
+  return diffTemplate(items, await doneExercises(sessionId), (id) => names.get(id) ?? 'Exercise');
+}
+
+/** Saves the picked changes to the session's template. */
+export async function saveToTemplate(sessionId: string, picked: Set<string>): Promise<void> {
+  const tplId = (await db.sessions.get(sessionId))?.templateId;
+  if (!tplId) return;
+  const items = await db.templateItems.where('templateId').equals(tplId).toArray();
+  const next = applyTemplateChanges(items, await doneExercises(sessionId), picked, tplId, uuidv7);
   await db.transaction('rw', [db.templateItems, db.templates], async () => {
     await db.templateItems.where('templateId').equals(tplId).delete();
-    await db.templateItems.bulkAdd(newItems);
+    await db.templateItems.bulkAdd(next);
     await db.templates.update(tplId, { updatedAt: isoLocal() });
   });
 }
 
+/** Creates a template from a session that didn't start from one, and links the two. */
+export async function createTemplateFromSession(sessionId: string, name: string): Promise<string> {
+  const id = uuidv7();
+  const done = await doneExercises(sessionId);
+  const items = done.map((x, order) => ({ ...itemFromDone(x, id, uuidv7()), order }));
+  await db.transaction('rw', [db.templates, db.templateItems, db.sessions, db.sessionExercises], async () => {
+    await db.templates.add({ id, folderId: null, name, notes: '', order: await db.templates.count(), archived: false, createdAt: isoLocal(), updatedAt: isoLocal() });
+    await db.templateItems.bulkAdd(items);
+    await db.sessions.update(sessionId, { templateId: id });
+    for (let i = 0; i < done.length; i++) await db.sessionExercises.update(done[i].id, { templateItemId: items[i].id });
+  });
+  return id;
+}
+
 /** Marks the session finished. Unfinished empty set rows are removed. */
-export async function finishSession(sessionId: string): Promise<void> {
+export async function finishSession(sessionId: string, endedAt = isoLocal()): Promise<void> {
   await db.transaction('rw', [db.sessions, db.sets, db.sessionExercises], async () => {
     const sets = await db.sets.where('sessionId').equals(sessionId).toArray();
     const drop = sets.filter((s) => !s.done).map((s) => s.id);
@@ -293,6 +279,6 @@ export async function finishSession(sessionId: string): Promise<void> {
       if (!left.length) await db.sessionExercises.delete(se.id);
       else for (let i = 0; i < left.length; i++) if (left[i].setIndex !== i) await db.sets.update(left[i].id, { setIndex: i });
     }
-    await db.sessions.update(sessionId, { endedAt: isoLocal() });
+    await db.sessions.update(sessionId, { endedAt });
   });
 }

@@ -92,20 +92,9 @@ export interface DimensionValue {
   isCustom: boolean;
 }
 
-export interface CableStack {
-  name: string;
-  incrementKg: number;
-}
-
 export interface GymProfile {
   id: string;
   name: string;
-  barbellKg?: number | null;
-  platesKg?: number[];
-  dbMinKg?: number | null;
-  dbMaxKg?: number | null;
-  dbStepKg?: number | null;
-  cableStacks?: CableStack[];
   notes?: string;
   archived?: boolean;
   createdAt: string;
@@ -178,6 +167,8 @@ export interface SessionExercise {
   notes: string;
   restS: number | null;
   logLR: boolean;
+  /** Shows the RIR column even when the template sets no RIR target. */
+  showRir?: boolean;
   /** Template item this came from, for target display and save-back. */
   templateItemId: string | null;
 }
@@ -223,14 +214,20 @@ export interface Settings {
   exportReminderDays: number;
   lastExportAt: string | null;
   lastGymId: string | null;
-  defaultIncrementKg: number;
+  /** Variant merges done so far, so restoring an older backup doesn't bring the old variants back. */
+  merges?: VariantMerge[];
+}
+
+export interface VariantMerge {
+  exerciseId: string;
+  from: Dims;
+  to: Dims;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   id: 'settings',
-  defaultRestS: 120,
+  defaultRestS: 180,
   exportReminderDays: 7,
   lastExportAt: null,
   lastGymId: null,
-  defaultIncrementKg: 2.5,
 };

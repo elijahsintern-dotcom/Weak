@@ -4,7 +4,7 @@ import { db, getSettings } from '../db/db';
 import { isoLocal } from '../db/ids';
 import type { Exercise, SessionExercise, SetRow, SetType, TemplateItem, Variant } from '../db/types';
 import { SET_TYPE_SHORT } from '../db/types';
-import { closestVariantWithHistory, dimsLabel, lastCompletedForVariant } from '../db/variants';
+import { closestVariantWithHistory, dimsLabel, lastCompletedForVariant, siblingWithHistory } from '../db/variants';
 import { DimsEditor } from '../components/DimsEditor';
 import { ExercisePicker } from '../components/ExercisePicker';
 import { GymPicker } from '../components/GymPicker';
@@ -15,24 +15,27 @@ import {
   changeSessionExerciseDims,
   changeSessionGym,
   deleteSet,
-  diffWithTemplate,
+  createTemplateFromSession,
   discardSession,
   finishSession,
   moveSessionExercise,
   removeSessionExercise,
-  saveSessionToTemplate,
+  saveToTemplate,
+  templateChanges,
   toggleSupersetWithNext,
-  type TemplateDiff,
 } from '../lib/sessionOps';
 import { computePRs, fmtKg, fmtLoad, setReps, shouldIncreaseLoad, type PR } from '../lib/metrics';
 import { fmtDateTime, fmtDuration, fmtNum, parseNum } from '../lib/format';
-import { startTimer } from '../lib/timer';
+import type { TemplateChange } from '../lib/templateDiff';
+import { startTimer, stopTimer } from '../lib/timer';
 import { navigate } from '../router';
 
 interface PrevInfo {
   sets: SetRow[];
   date: string | null;
   ref: { label: string; date: string; sets: SetRow[] } | null;
+  /** A variant trained here before, offered when this one has no history. */
+  sibling: { variant: Variant; workouts: number } | null;
   increase: boolean;
   hasHistory: boolean;
 }
@@ -78,7 +81,7 @@ export function SessionScreen({ id }: { id: string }) {
       }
       const item = se.templateItemId ? data.items.get(se.templateItemId) : undefined;
       const increase = !!item?.doubleProgression && shouldIncreaseLoad(sets, item.repMax, item.targetRir);
-      out.set(se.id, { sets, date: last?.date ?? null, ref, increase, hasHistory: !!last });
+      out.set(se.id, { sets, date: last?.date ?? null, ref, sibling: last ? null : await siblingWithHistory(v), increase, hasHistory: !!last });
     }
     return out;
   }, [variantIds, id]);
@@ -97,7 +100,8 @@ export function SessionScreen({ id }: { id: string }) {
   const [menuFor, setMenuFor] = useState<SessionExercise | null>(null);
   const [setMenu, setSetMenu] = useState<SetRow | null>(null);
   const [gymSheet, setGymSheet] = useState(false);
-  const [diff, setDiff] = useState<TemplateDiff | null>(null);
+  const [timesSheet, setTimesSheet] = useState(false);
+  const [changes, setChanges] = useState<TemplateChange[] | null>(null);
   const [summary, setSummary] = useState<PR[] | null>(null);
 
   if (data === undefined) return null;
@@ -139,28 +143,39 @@ export function SessionScreen({ id }: { id: string }) {
     const lastInGroup = !group.length || group[group.length - 1].id === se.id;
     if (isActive && lastInGroup) {
       const ex = exercises.get(variants.get(se.variantId)?.exerciseId ?? '');
-      startTimer(se.restS ?? settings?.defaultRestS ?? 120, ex?.name ?? 'next set');
+      startTimer(se.restS ?? settings?.defaultRestS ?? 180, ex?.name ?? 'next set');
     }
   };
 
-  const finish = async () => {
+  // A workout left open: offer to end it when the last set was done.
+  const lastSetAt = sets.reduce((m, s) => (s.done && s.completedAt && s.completedAt > m ? s.completedAt : m), session.startedAt);
+  const idleMs = now - new Date(lastSetAt).getTime();
+  const forgotten = isActive && idleMs > FORGOTTEN_MS && sets.some((s) => s.done);
+
+  const finish = async (endedAt?: string) => {
     const undone = sets.filter((s) => !s.done && (s.loadKg != null || s.reps != null)).length;
     const doneCount = sets.filter((s) => s.done).length;
     if (!doneCount) {
       if (confirm('No sets are ticked. Discard this workout?')) {
         await discardSession(session.id);
+        stopTimer();
         navigate('/', true);
       }
       return;
     }
     if (undone && !confirm(`${undone} set(s) have values but aren't ticked. They will be removed. Finish anyway?`)) return;
-    await finishSession(session.id);
-    const d = await diffWithTemplate(session.id);
-    const prs = await prsForSession(session.id);
-    if (d?.hasChanges) {
-      setDiff(d);
-      setSummary(prs);
-    } else setSummary(prs);
+    await finishSession(session.id, endedAt);
+    stopTimer();
+    const c = await templateChanges(session.id);
+    setSummary(await prsForSession(session.id));
+    if (c.length) setChanges(c);
+  };
+
+  const saveAsTemplate = async () => {
+    const name = prompt('Template name', session.name === 'Workout' ? '' : session.name)?.trim();
+    if (!name) return;
+    await createTemplateFromSession(session.id, name);
+    toast(`Template “${name}” created`);
   };
 
   const elapsed = (session.endedAt ? new Date(session.endedAt).getTime() : now) - new Date(session.startedAt).getTime();
@@ -172,20 +187,28 @@ export function SessionScreen({ id }: { id: string }) {
         onBack={() => navigate('/')}
         right={
           isActive ? (
-            <button className="btn go" onClick={finish}>
+            <button className="btn go" onClick={() => finish()}>
               Finish
             </button>
           ) : null
         }
       />
       <div className="page">
+        {forgotten ? (
+          <div className="banner" style={{ marginBottom: 10 }}>
+            <p>Your last set was {fmtDateTime(lastSetAt)}. Forgot to finish?</p>
+            <button className="btn go block" onClick={() => finish(lastSetAt)}>
+              Finish at {new Date(lastSetAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+            </button>
+          </div>
+        ) : null}
         <div className="row wrap" style={{ gap: 12 }}>
           {isActive ? (
             <input className="grow" aria-label="Workout name" value={session.name} onChange={(e) => db.sessions.update(session.id, { name: e.target.value })} style={{ fontWeight: 600 }} />
           ) : (
-            <span className="muted">
-              {fmtDateTime(session.startedAt)} · {fmtDuration(elapsed)}
-            </span>
+            <button className="variant-btn" aria-label="Edit workout times" onClick={() => setTimesSheet(true)}>
+              {fmtDateTime(session.startedAt)} · {fmtDuration(elapsed)} <span className="faint">✎</span>
+            </button>
           )}
         </div>
         <div className="row" style={{ marginTop: 8 }}>
@@ -209,6 +232,7 @@ export function SessionScreen({ id }: { id: string }) {
           const inSS = !!se.supersetGroup;
           const prevInGroup = idx > 0 && inSS && ses[idx - 1].supersetGroup === se.supersetGroup;
           const prevSets = p?.sets ?? [];
+          const showRir = se.showRir || item?.targetRir != null || rows.some((r) => r.rir != null);
           return (
             <section key={se.id} className={`ex-card ${inSS ? 'ss' : ''} ${prevInGroup ? 'mid' : ''}`} aria-label={ex.name}>
               <div className="row" style={{ alignItems: 'flex-start' }}>
@@ -243,22 +267,27 @@ export function SessionScreen({ id }: { id: string }) {
                   For reference — {p.ref.label}, {new Date(p.ref.date).toLocaleDateString()}: {p.ref.sets.map((x) => fmtSet(x, ex.loadType)).join(', ')}
                 </div>
               ) : null}
+              {p?.sibling ? (
+                <button className="btn small block" style={{ margin: '6px 0' }} onClick={() => changeSessionExerciseDims(se.id, p.sibling!.variant.dims)}>
+                  Use {dimsLabel(p.sibling.variant.dims)} instead ({p.sibling.workouts} {p.sibling.workouts === 1 ? 'workout' : 'workouts'} here)
+                </button>
+              ) : null}
               {se.notes ? <p className="small muted">{se.notes}</p> : null}
               <table className="sets">
                 <thead>
                   <tr>
                     <th style={{ width: 34 }}>Set</th>
                     <th>Previous</th>
-                    <th style={{ width: 64 }}>{ex.loadType === 'bodyweight' ? '+kg' : ex.loadType === 'assisted' ? 'Assist kg' : 'kg'}</th>
+                    <th style={{ width: showRir ? 64 : 84 }}>{ex.loadType === 'bodyweight' ? '+kg' : ex.loadType === 'assisted' ? 'Assist kg' : 'kg'}</th>
                     {se.logLR ? (
                       <>
                         <th style={{ width: 46 }}>L</th>
                         <th style={{ width: 46 }}>R</th>
                       </>
                     ) : (
-                      <th style={{ width: 56 }}>Reps</th>
+                      <th style={{ width: showRir ? 56 : 76 }}>Reps</th>
                     )}
-                    <th style={{ width: 44 }}>RIR</th>
+                    {showRir ? <th style={{ width: 44 }}>RIR</th> : null}
                     <th style={{ width: 40 }}>
                       <span className="sr-only" style={{ position: 'absolute', left: -9999 }}>
                         Done
@@ -295,9 +324,11 @@ export function SessionScreen({ id }: { id: string }) {
                             <NumInput value={s.reps} placeholder={ps && setReps(ps) != null ? String(setReps(ps)) : ''} onCommit={(val) => db.sets.update(s.id, { reps: val })} />
                           </td>
                         )}
-                        <td>
-                          <NumInput className="rir" value={s.rir} placeholder={item?.targetRir != null ? String(item.targetRir) : ''} onCommit={(val) => db.sets.update(s.id, { rir: val })} />
-                        </td>
+                        {showRir ? (
+                          <td>
+                            <NumInput className="rir" value={s.rir} placeholder={item?.targetRir != null ? String(item.targetRir) : ''} onCommit={(val) => db.sets.update(s.id, { rir: val })} />
+                          </td>
+                        ) : null}
                         <td>
                           <button className="tick" aria-label={s.done ? 'Mark not done' : 'Mark done'} aria-pressed={s.done} onClick={() => tick(se, s, ps)}>
                             {Icon.check}
@@ -328,6 +359,7 @@ export function SessionScreen({ id }: { id: string }) {
             onClick={async () => {
               if (confirm('Discard this workout? Nothing from it will be saved.')) {
                 await discardSession(session.id);
+                stopTimer();
                 navigate('/', true);
               }
             }}
@@ -335,6 +367,12 @@ export function SessionScreen({ id }: { id: string }) {
             Discard workout
           </button>
         ) : (
+          <>
+          {!session.templateId && ses.length ? (
+            <button className="btn block" style={{ marginBottom: 10 }} onClick={saveAsTemplate}>
+              Save as template
+            </button>
+          ) : null}
           <button
             className="btn danger block"
             onClick={async () => {
@@ -346,6 +384,7 @@ export function SessionScreen({ id }: { id: string }) {
           >
             Delete workout
           </button>
+          </>
         )}
         <div style={{ height: 80 }} />
       </div>
@@ -367,7 +406,7 @@ export function SessionScreen({ id }: { id: string }) {
       />
 
       <Sheet open={!!menuFor} onClose={() => setMenuFor(null)} title={menuFor ? exercises.get(variants.get(menuFor.variantId)?.exerciseId ?? '')?.name : ''}>
-        {menuFor ? <ExerciseMenu se={menuFor} isLast={ses[ses.length - 1]?.id === menuFor.id} isFirst={ses[0]?.id === menuFor.id} defaultRest={settings?.defaultRestS ?? 120} onDone={() => setMenuFor(null)} ses={ses} /> : null}
+        {menuFor ? <ExerciseMenu se={ses.find((x) => x.id === menuFor.id) ?? menuFor} isLast={ses[ses.length - 1]?.id === menuFor.id} isFirst={ses[0]?.id === menuFor.id} defaultRest={settings?.defaultRestS ?? 180} onDone={() => setMenuFor(null)} ses={ses} /> : null}
       </Sheet>
 
       <Sheet open={!!setMenu} onClose={() => setSetMenu(null)} title="Set">
@@ -385,35 +424,36 @@ export function SessionScreen({ id }: { id: string }) {
         />
       </Sheet>
 
-      <Sheet open={!!diff} onClose={() => setDiff(null)} title="Save changes to template?">
-        {diff ? (
-          <>
-            <ul className="small">
-              {diff.lines.map((l, i) => (
-                <li key={i}>{l}</li>
-              ))}
-            </ul>
-            <div className="row">
-              <button className="btn grow" onClick={() => setDiff(null)}>
-                Keep template
-              </button>
-              <button
-                className="btn primary grow"
-                onClick={async () => {
-                  await saveSessionToTemplate(session.id);
-                  toast('Template updated');
-                  setDiff(null);
-                }}
-              >
-                Save to template
-              </button>
-            </div>
-          </>
+      <Sheet open={timesSheet} onClose={() => setTimesSheet(false)} title="Workout times">
+        {session.endedAt ? (
+          <TimesForm
+            start={session.startedAt}
+            end={session.endedAt}
+            onSave={async (startedAt, endedAt) => {
+              await db.sessions.update(session.id, { startedAt, endedAt });
+              setTimesSheet(false);
+            }}
+          />
+        ) : null}
+      </Sheet>
+
+      <Sheet open={!!changes} onClose={() => setChanges(null)} title="Save changes to template?">
+        {changes ? (
+          <TemplateChanges
+            changes={changes}
+            onDone={async (picked) => {
+              if (picked) {
+                await saveToTemplate(session.id, picked);
+                toast('Template updated');
+              }
+              setChanges(null);
+            }}
+          />
         ) : null}
       </Sheet>
 
       <Sheet
-        open={!diff && summary != null}
+        open={!changes && summary != null}
         onClose={() => {
           setSummary(null);
           navigate('/', true);
@@ -440,6 +480,11 @@ export function SessionScreen({ id }: { id: string }) {
               <p className="muted">No new PRs this time.</p>
             )}
             <div className="spacer" />
+            {!session.templateId ? (
+              <button className="btn block" style={{ marginBottom: 10 }} onClick={saveAsTemplate}>
+                Save as template
+              </button>
+            ) : null}
             <button
               className="btn primary block"
               onClick={() => {
@@ -527,9 +572,13 @@ function ExerciseMenu({ se, ses, isFirst, isLast, defaultRest, onDone }: { se: S
         <input type="checkbox" checked={se.logLR} onChange={(e) => db.sessionExercises.update(se.id, { logLR: e.target.checked })} />
         Log left and right reps separately
       </label>
+      <label className="check">
+        <input type="checkbox" checked={!!se.showRir} onChange={(e) => db.sessionExercises.update(se.id, { showRir: e.target.checked })} />
+        Log RIR
+      </label>
       <label className="field">
         <span>Rest timer (seconds)</span>
-        <input inputMode="numeric" value={rest} onChange={(e) => setRest(e.target.value)} onBlur={() => db.sessionExercises.update(se.id, { restS: parseNum(rest) })} />
+        <input inputMode="numeric" value={rest} onChange={(e) => setRest(e.target.value)} onBlur={() => parseNum(rest) !== (se.restS ?? defaultRest) && db.sessionExercises.update(se.id, { restS: parseNum(rest) })} />
       </label>
       <label className="field">
         <span>Notes for this exercise</span>
@@ -547,6 +596,58 @@ function ExerciseMenu({ se, ses, isFirst, isLast, defaultRest, onDone }: { se: S
         Remove exercise
       </button>
     </div>
+  );
+}
+
+const FORGOTTEN_MS = 2 * 3_600_000;
+
+/** Value for a datetime-local input, which has no offset. */
+const toInput = (iso: string) => isoLocal(new Date(iso)).slice(0, 16);
+
+function TimesForm({ start, end, onSave }: { start: string; end: string; onSave: (start: string, end: string) => void }) {
+  const [s, setS] = useState(toInput(start));
+  const [e, setE] = useState(toInput(end));
+  const valid = !!s && !!e && e >= s;
+  return (
+    <>
+      <label className="field">
+        <span>Started</span>
+        <input type="datetime-local" value={s} onChange={(x) => setS(x.target.value)} />
+      </label>
+      <label className="field">
+        <span>Finished</span>
+        <input type="datetime-local" value={e} onChange={(x) => setE(x.target.value)} />
+      </label>
+      {!valid ? <p className="small muted">The finish must be after the start.</p> : null}
+      <button className="btn primary block" disabled={!valid} onClick={() => onSave(s === toInput(start) ? start : isoLocal(new Date(s)), e === toInput(end) ? end : isoLocal(new Date(e)))}>
+        Save times
+      </button>
+    </>
+  );
+}
+
+function TemplateChanges({ changes, onDone }: { changes: TemplateChange[]; onDone: (picked: Set<string> | null) => void }) {
+  const [picked, setPicked] = useState(() => new Set(changes.filter((c) => c.on).map((c) => c.id)));
+  const toggle = (id: string) => setPicked((p) => new Set(p.has(id) ? [...p].filter((x) => x !== id) : [...p, id]));
+  return (
+    <>
+      <p className="small muted">Only ticked changes are saved.</p>
+      {changes.map((c) => (
+        <label key={c.id} className="check">
+          <input type="checkbox" checked={picked.has(c.id)} onChange={() => toggle(c.id)} />
+          {c.label}
+        </label>
+      ))}
+      <div className="spacer" />
+      <div className="row">
+        <button className="btn grow" onClick={() => onDone(null)}>
+          Keep template
+        </button>
+        <button className="btn primary grow" disabled={!picked.size} onClick={() => onDone(picked)}>
+          Save ticked
+        </button>
+      </div>
+    </>
   );
 }
 

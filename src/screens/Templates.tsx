@@ -6,9 +6,8 @@ import type { Exercise, Folder, Template, TemplateItem } from '../db/types';
 import { dimsLabel, lastUsedDims } from '../db/variants';
 import { DimsEditor } from '../components/DimsEditor';
 import { ExercisePicker } from '../components/ExercisePicker';
-import { GymPicker } from '../components/GymPicker';
+import { StartSheet } from '../components/StartSheet';
 import { PageHead, Sheet, toast } from '../components/ui';
-import { startSession } from '../lib/sessionOps';
 import { parseNum } from '../lib/format';
 import { navigate } from '../router';
 
@@ -133,8 +132,7 @@ export function TemplateEdit({ id }: { id: string }) {
   const settings = useLiveQuery(() => getSettings(), []);
   const [picker, setPicker] = useState(false);
   const [dimsFor, setDimsFor] = useState<TemplateItem | null>(null);
-  const [startSheet, setStartSheet] = useState(false);
-  const [gymId, setGymId] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
 
   if (data === undefined) return null;
   if (data === null)
@@ -186,10 +184,7 @@ export function TemplateEdit({ id }: { id: string }) {
           <button
             className="btn primary small"
             disabled={!items.length}
-            onClick={() => {
-              setGymId(settings?.lastGymId ?? null);
-              setStartSheet(true);
-            }}
+            onClick={() => setStarting(true)}
           >
             Start
           </button>
@@ -246,11 +241,11 @@ export function TemplateEdit({ id }: { id: string }) {
                 <Small label="Reps min" value={it.repMin} onChange={(v) => updItem(it, { repMin: v })} />
                 <Small label="Reps max" value={it.repMax} onChange={(v) => updItem(it, { repMax: v })} />
                 <Small label="RIR" value={it.targetRir} onChange={(v) => updItem(it, { targetRir: v })} />
-                <Small label="Rest s" value={it.restS} onChange={(v) => updItem(it, { restS: v })} />
+                <Small label="Rest s" value={it.restS} placeholder={settings?.defaultRestS} onChange={(v) => updItem(it, { restS: v })} />
               </div>
               <label className="check small">
                 <input type="checkbox" checked={it.doubleProgression} onChange={(e) => updItem(it, { doubleProgression: e.target.checked })} />
-                Double progression: flag “increase load” when every set hits the rep max
+                Flag “increase load” when every set hits the rep max
               </label>
               <label className="check small">
                 <input type="checkbox" checked={it.logLR} onChange={(e) => updItem(it, { logLR: e.target.checked })} />
@@ -316,8 +311,8 @@ export function TemplateEdit({ id }: { id: string }) {
             repMin: 8,
             repMax: 12,
             targetRir: null,
-            restS: settings?.defaultRestS ?? 120,
-            doubleProgression: false,
+            restS: null,
+            doubleProgression: true,
             logLR: false,
           });
         }}
@@ -325,20 +320,7 @@ export function TemplateEdit({ id }: { id: string }) {
 
       <TemplateDimsSheet item={dimsFor} exercise={dimsFor ? exercises.get(dimsFor.exerciseId) : undefined} onClose={() => setDimsFor(null)} />
 
-      <Sheet open={startSheet} onClose={() => setStartSheet(false)} title={`Start ${t.name}`}>
-        <GymPicker value={gymId} onChange={setGymId} />
-        <button
-          className="btn primary block"
-          disabled={!gymId}
-          onClick={async () => {
-            if (!gymId) return;
-            const sid = await startSession({ templateId: t.id, gymId });
-            navigate(`/session/${sid}`);
-          }}
-        >
-          Start workout
-        </button>
-      </Sheet>
+      <StartSheet target={starting ? { templateId: t.id, name: t.name } : null} onClose={() => setStarting(false)} />
     </div>
   );
 }
@@ -371,11 +353,11 @@ function TemplateDimsSheet({ item, exercise, onClose }: { item: TemplateItem | n
   );
 }
 
-function Small({ label, value, onChange }: { label: string; value: number | null; onChange: (v: number | null) => void }) {
+function Small({ label, value, placeholder, onChange }: { label: string; value: number | null; placeholder?: number; onChange: (v: number | null) => void }) {
   return (
     <label className="field" style={{ flex: 1, margin: '6px 0' }}>
       <span style={{ fontSize: 12 }}>{label}</span>
-      <input key={String(value)} inputMode="numeric" defaultValue={value ?? ''} onBlur={(e) => onChange(parseNum(e.target.value))} style={{ padding: '6px 4px', textAlign: 'center' }} />
+      <input key={String(value)} inputMode="numeric" defaultValue={value ?? ''} placeholder={placeholder == null ? undefined : String(placeholder)} onBlur={(e) => onChange(parseNum(e.target.value))} style={{ padding: '6px 4px', textAlign: 'center' }} />
     </label>
   );
 }

@@ -6,7 +6,7 @@ import { MUSCLES, type Exercise, type Session } from '../db/types';
 import { dimsLabel } from '../db/variants';
 import { LineChart } from '../components/LineChart';
 import { PageHead } from '../components/ui';
-import { computePRs, weekStart, weeklySetsPerMuscle, type PR } from '../lib/metrics';
+import { computePRs, weeksBefore, weekStart, weeklySetsPerMuscle, type PR } from '../lib/metrics';
 import { fmtDate, fmtNum, parseNum } from '../lib/format';
 
 export function ProgressScreen() {
@@ -57,7 +57,7 @@ export function ProgressScreen() {
   const weeks = [...data.weekly.keys()].sort().reverse();
   if (!weeks.includes(thisWeek)) weeks.unshift(thisWeek);
   const counts = data.weekly.get(week) ?? new Map();
-  const last4 = weeks.filter((w) => w < week).slice(0, 4);
+  const last4 = weeksBefore(week, weeks[weeks.length - 1]);
   const avg = (m: string) => (last4.length ? last4.reduce((a, w) => a + (data.weekly.get(w)?.get(m as never) ?? 0), 0) / last4.length : null);
   const max = Math.max(10, ...MUSCLES.map((m) => counts.get(m) ?? 0));
 
@@ -92,7 +92,7 @@ export function ProgressScreen() {
             );
           })}
         </div>
-        {last4.length ? <p className="small faint">Yellow mark: average of the previous {last4.length} weeks.</p> : null}
+        {last4.length ? <p className="small faint">Yellow mark: average of the previous {last4.length === 1 ? 'week' : `${last4.length} weeks, counting weeks off as zero`}.</p> : null}
 
         <h2>Bodyweight</h2>
         <div className="row">

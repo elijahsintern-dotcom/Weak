@@ -5,10 +5,11 @@ A personal, offline workout logger for lifting. It runs as an installable web ap
 ## What makes it different
 
 - **Variants have their own history.** A variant is a base exercise + variation dimensions (laterality, grip, attachment, cable path, bench angle, position, ROM, tempo) + the gym. *Seated Cable Row · Unilateral · D-handle · Home* and *Seated Cable Row · Standard · Downtown* are tracked as separate progressions with separate PRs.
-- **Gyms are first-class.** Create any number of gyms in the app. Cable stacks differ between gyms, so loads are never compared across them.
-- **Unlimited templates** with folders, targets (sets, rep range, RIR, rest) and a double-progression flag.
+- **Merge variants** when the same lift was logged under two names; each workout keeps its gym.
+- **Gyms are first-class.** Create any number of gyms in the app and pick one when you start a workout. Cable stacks differ between gyms, so loads are never compared across them.
+- **Unlimited templates** with folders, targets (sets, rep range, RIR, rest) and an "increase load" flag when every set hits the rep max.
 - **Personal notes** per exercise.
-- **Export that is easy to parse:** a tidy CSV with one row per set and every variation as a column, and a versioned JSON backup that restores exactly.
+- **Export that is easy to parse:** a tidy CSV with one row per set and every variation as a column, and a versioned JSON backup that restores exactly. Merging a backup updates workouts by id and keeps the phone's settings, variant merges and newer templates.
 - **Import from a Strong CSV export,** with a mapping step for exercises, gyms and variations.
 
 ## Development

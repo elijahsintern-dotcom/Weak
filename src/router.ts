@@ -5,11 +5,64 @@ export function currentPath(): string {
   return h || '/';
 }
 
+/*
+ * Android's back button closes an open sheet instead of leaving the screen. While any sheet is open,
+ * one extra history entry sits on top; going back pops it and we close the topmost sheet.
+ */
+const sheets: (() => void)[] = [];
+let ownBack = false;
+let afterBack: (() => void) | null = null;
+let syncTimer = 0;
+const guarded = () => !!window.history.state?.sheet;
+
+function popGuard(then: (() => void) | null = null) {
+  if (then) afterBack = then;
+  if (ownBack) return;
+  ownBack = true;
+  window.history.back();
+}
+
+/** Deferred so that one sheet closing as another opens counts as no change. */
+function syncGuard() {
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => {
+    if (ownBack) return;
+    if (sheets.length && !guarded()) window.history.pushState({ sheet: true }, '');
+    else if (!sheets.length && guarded()) popGuard();
+  });
+}
+
+export function openSheet(close: () => void): () => void {
+  sheets.push(close);
+  syncGuard();
+  return () => {
+    sheets.splice(sheets.indexOf(close), 1);
+    syncGuard();
+  };
+}
+
+if (typeof window !== 'undefined') {
+  if (guarded()) window.history.replaceState(null, '');
+  window.addEventListener('popstate', () => {
+    if (ownBack) {
+      ownBack = false;
+      const next = afterBack;
+      afterBack = null;
+      next?.();
+    } else if (sheets.length && !guarded()) sheets[sheets.length - 1]();
+    syncGuard();
+  });
+}
+
 export function navigate(path: string, replace = false): void {
-  const url = `#${path}`;
-  if (replace) window.history.replaceState(null, '', url);
-  else window.history.pushState(null, '', url);
-  window.dispatchEvent(new HashChangeEvent('hashchange'));
+  const go = () => {
+    const url = `#${path}`;
+    if (replace) window.history.replaceState(null, '', url);
+    else window.history.pushState(null, '', url);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  };
+  if (guarded() || ownBack) popGuard(go);
+  else go();
 }
 
 export function back(fallback = '/'): void {

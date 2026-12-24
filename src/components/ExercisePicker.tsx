@@ -7,6 +7,18 @@ import { Sheet } from './ui';
 
 export function ExercisePicker({ open, onClose, onPick, title = 'Add exercise' }: { open: boolean; onClose: () => void; onPick: (ex: Exercise) => void; title?: string }) {
   const exercises = useLiveQuery(() => db.exercises.toArray(), [], []);
+  const recent = useLiveQuery(async () => {
+    const [ses, variants, sessions] = await Promise.all([db.sessionExercises.toArray(), db.variants.toArray(), db.sessions.toArray()]);
+    const exOf = new Map(variants.map((v) => [v.id, v.exerciseId]));
+    const dateOf = new Map(sessions.map((s) => [s.id, s.startedAt]));
+    const last = new Map<string, string>();
+    for (const se of ses) {
+      const e = exOf.get(se.variantId);
+      const date = dateOf.get(se.sessionId) ?? '';
+      if (e && date > (last.get(e) ?? '')) last.set(e, date);
+    }
+    return [...last].sort((a, b) => b[1].localeCompare(a[1])).map(([e]) => e);
+  }, [], []);
   const [q, setQ] = useState('');
   const [muscle, setMuscle] = useState<Muscle | ''>('');
   const [creating, setCreating] = useState(false);
@@ -18,6 +30,16 @@ export function ExercisePicker({ open, onClose, onPick, title = 'Add exercise' }
       .filter((e) => !muscle || e.primary.includes(muscle) || e.secondary.includes(muscle))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [exercises, q, muscle]);
+
+  const top = recent.map((id) => list.find((e) => e.id === id)).filter((e): e is Exercise => !!e).slice(0, 10);
+  const row = (e: Exercise) => (
+    <button key={e.id} className="list-item" onClick={() => onPick(e)}>
+      <div className="grow">
+        <div className="title">{e.name}</div>
+        <div className="sub">{e.primary.join(', ') || 'No muscles set'}</div>
+      </div>
+    </button>
+  );
 
   return (
     <Sheet open={open} onClose={onClose} title={creating ? 'New exercise' : title}>
@@ -44,15 +66,15 @@ export function ExercisePicker({ open, onClose, onPick, title = 'Add exercise' }
             </select>
           </div>
           <div className="spacer" />
+          {top.length ? (
+            <>
+              <h3>Recent</h3>
+              <div className="list">{top.map(row)}</div>
+              {list.length > top.length ? <h3>All others</h3> : null}
+            </>
+          ) : null}
           <div className="list">
-            {list.map((e) => (
-              <button key={e.id} className="list-item" onClick={() => onPick(e)}>
-                <div className="grow">
-                  <div className="title">{e.name}</div>
-                  <div className="sub">{e.primary.join(', ') || 'No muscles set'}</div>
-                </div>
-              </button>
-            ))}
+            {list.filter((e) => !top.includes(e)).map(row)}
             {!list.length ? <div className="empty">No exercise matches “{q}”.</div> : null}
           </div>
           <div className="spacer" />

@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getSettings, updateSettings } from '../db/db';
 import { isoLocal } from '../db/ids';
-import { DIMENSIONS, DIMENSION_LABELS, type CableStack, type GymProfile } from '../db/types';
+import { DIMENSIONS, DIMENSION_LABELS, type GymProfile } from '../db/types';
 import { createGym } from '../components/GymPicker';
 import { GymBadge, PageHead, toast, useGyms } from '../components/ui';
-import { fmtNum, parseNum } from '../lib/format';
+import { parseNum } from '../lib/format';
 import { APP_VERSION } from '../lib/exportData';
 import { navigate } from '../router';
 
@@ -25,7 +25,7 @@ export function SettingsScreen() {
           <a className="list-item" href="#/settings/gyms">
             <div className="grow">
               <div className="title">Gyms</div>
-              <div className="sub">Create gyms and set their equipment</div>
+              <div className="sub">Add, rename and archive gyms</div>
             </div>
             <span className="faint">›</span>
           </a>
@@ -55,11 +55,7 @@ export function SettingsScreen() {
         <h2>Workout</h2>
         <label className="field">
           <span>Default rest timer (seconds)</span>
-          <input inputMode="numeric" defaultValue={settings.defaultRestS} onBlur={(e) => updateSettings({ defaultRestS: parseNum(e.target.value) ?? 120 })} />
-        </label>
-        <label className="field">
-          <span>Default load increment for “increase load” (kg)</span>
-          <input inputMode="decimal" defaultValue={settings.defaultIncrementKg} onBlur={(e) => updateSettings({ defaultIncrementKg: parseNum(e.target.value) ?? 2.5 })} />
+          <input inputMode="numeric" defaultValue={settings.defaultRestS} onBlur={(e) => updateSettings({ defaultRestS: parseNum(e.target.value) ?? 180 })} />
         </label>
         <div className="field">
           <span>Rest timer alerts when the app is in the background</span>
@@ -140,7 +136,6 @@ export function GymEdit({ id }: { id: string }) {
   const usage = useLiveQuery(async () => (await db.sessions.where('gymId').equals(id).toArray()).filter((s) => !s.deletedAt).length, [id]);
   if (gym === undefined) return null;
   const upd = (p: Partial<GymProfile>) => db.gyms.update(id, p);
-  const stacks = gym.cableStacks ?? [];
   return (
     <div>
       <PageHead title={gym.name || 'Gym'} onBack />
@@ -150,45 +145,6 @@ export function GymEdit({ id }: { id: string }) {
           <input defaultValue={gym.name} onBlur={(e) => e.target.value.trim() && upd({ name: e.target.value.trim() })} />
         </label>
         <p className="small muted">{usage ?? 0} workouts at this gym.</p>
-        <h2>Equipment</h2>
-        <p className="small muted">Optional. Used for the plate maths and load increments.</p>
-        <div className="row">
-          <label className="field grow">
-            <span>Barbell (kg)</span>
-            <input inputMode="decimal" defaultValue={gym.barbellKg ?? ''} placeholder="20" onBlur={(e) => upd({ barbellKg: parseNum(e.target.value) })} />
-          </label>
-          <label className="field grow">
-            <span>Plates (kg, comma separated)</span>
-            <input defaultValue={(gym.platesKg ?? []).join(', ')} placeholder="25, 20, 15, 10, 5, 2.5, 1.25" onBlur={(e) => upd({ platesKg: e.target.value.split(/[,\s]+/).map(parseNum).filter((n): n is number => n != null) })} />
-          </label>
-        </div>
-        <div className="row">
-          <label className="field grow">
-            <span>Dumbbells from</span>
-            <input inputMode="decimal" defaultValue={gym.dbMinKg ?? ''} onBlur={(e) => upd({ dbMinKg: parseNum(e.target.value) })} />
-          </label>
-          <label className="field grow">
-            <span>to</span>
-            <input inputMode="decimal" defaultValue={gym.dbMaxKg ?? ''} onBlur={(e) => upd({ dbMaxKg: parseNum(e.target.value) })} />
-          </label>
-          <label className="field grow">
-            <span>step</span>
-            <input inputMode="decimal" defaultValue={gym.dbStepKg ?? ''} onBlur={(e) => upd({ dbStepKg: parseNum(e.target.value) })} />
-          </label>
-        </div>
-        <h3>Cable stacks</h3>
-        {stacks.map((c, i) => (
-          <div key={i} className="row">
-            <input defaultValue={c.name} placeholder="Stack name" onBlur={(e) => upd({ cableStacks: stacks.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)) })} />
-            <input inputMode="decimal" style={{ width: 110 }} defaultValue={fmtNum(c.incrementKg, 2)} placeholder="kg per pin" onBlur={(e) => upd({ cableStacks: stacks.map((x, k) => (k === i ? { ...x, incrementKg: parseNum(e.target.value) ?? x.incrementKg } : x)) })} />
-            <button className="icon-btn" aria-label="Remove stack" onClick={() => upd({ cableStacks: stacks.filter((_, k) => k !== i) })}>
-              ×
-            </button>
-          </div>
-        ))}
-        <button className="btn small" onClick={() => upd({ cableStacks: [...stacks, { name: `Cable ${stacks.length + 1}`, incrementKg: 5 } as CableStack] })}>
-          + Add cable stack
-        </button>
         <label className="field">
           <span>Notes</span>
           <textarea defaultValue={gym.notes ?? ''} onBlur={(e) => upd({ notes: e.target.value })} placeholder="Pulley ratio, opening hours…" />
